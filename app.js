@@ -1,10 +1,10 @@
 var PACKAGES = {
-  A: { label:'Package A — small events', base:4000, hours:4,
+  A: { label:'Package A — small events', base:4500, hours:4,
        events:['Birthday','Anniversary','Christening','Housewarming','Pre-wedding','Civil wedding','Other'] },
-  B: { label:'Package B — creative photoshoot', base:2000, hours:2,
+  B: { label:'Package B — creative photoshoot', base:2500, hours:2,
        events:['Debut','Model shoot','Product shoot','Maternity shoot','Other'] }
 };
-var EXTRA_RATE = 500;
+var EXTRA_RATE = 700;
 var selectedPkg = 'A';
 
 function peso(n){ return '₱' + n.toLocaleString('en-PH'); }
@@ -166,7 +166,7 @@ function validate(){
   return ok;
 }
 
-document.getElementById('gen-pdf').addEventListener('click', function(){
+function buildAgreement(mode){
   var status = document.getElementById('status');
   status.className = 'status-msg';
   if(!document.getElementById('f-agree').checked){
@@ -179,6 +179,13 @@ document.getElementById('gen-pdf').addEventListener('click', function(){
     status.classList.add('bad','show');
     return;
   }
+  var emailEl = document.getElementById('f-email');
+  if(mode === 'email' && emailEl.value && !/^\S+@\S+\.\S+$/.test(emailEl.value.trim())){
+    emailEl.closest('.field').classList.add('invalid');
+    status.textContent = 'That email address doesn\u2019t look right. Fix it, or clear it to send without a copy.';
+    status.classList.add('bad','show');
+    return;
+  } else { emailEl.closest('.field').classList.remove('invalid'); }
   var pkg = PACKAGES[selectedPkg];
   var extra = parseInt(document.getElementById('f-extra').value || '0', 10);
   var total = pkg.base + extra*EXTRA_RATE;
@@ -256,160 +263,288 @@ document.getElementById('gen-pdf').addEventListener('click', function(){
   doc.setFont('helvetica','normal'); doc.setFontSize(10); doc.setTextColor(90);
   doc.text('Signed: ' + document.getElementById('f-name').value + '   Date: ' + formatDatePretty(genDate), left, y);
 
-  doc.save('GP-Studio-PH-Agreement.pdf');
+  var fname = 'GP-Studio-PH-Agreement-' + (document.getElementById('f-name').value.trim().replace(/[^A-Za-z0-9]+/g,'-').replace(/^-|-$/g,'') || 'Client') + '.pdf';
+  if(mode === 'email'){
+    var dv = document.getElementById('f-eventdate').value;
+    sendAgreement(doc, fname, status, {
+      name: document.getElementById('f-name').value.trim(),
+      contact: document.getElementById('f-contact').value.trim(),
+      email: emailEl.value.trim(),
+      event: document.getElementById('f-event').value,
+      eventDate: /^\d{4}-\d{2}-\d{2}$/.test(dv) ? formatDatePretty(dv) : dv,
+      startTime: document.getElementById('f-starttime').value,
+      endTime: document.getElementById('f-endtime').value,
+      location: document.getElementById('f-location').value.trim(),
+      pax: document.getElementById('f-pax').value,
+      package: pkg.label, extraHours: extra,
+      total: pesoPDF(total), down: pesoPDF(down), balance: pesoPDF(balance)
+    });
+    return;
+  }
+  doc.save(fname);
   status.textContent = 'Your agreement downloaded. See you at the shoot!';
   status.classList.add('ok','show');
-});
+}
+
+/* Send the signed agreement through the Google Apps Script mailer (see apps-script/Code.gs) */
+function sendAgreement(doc, fname, status, d){
+  var cfg = window.GP_CONFIG || {}, btn = document.getElementById('send-mail');
+  var subject = 'Booking agreement: ' + d.name + ' (' + d.event + ', ' + d.eventDate + ')';
+  function fallback(why){
+    doc.save(fname);
+    var body = 'Hi GP Studio PH,\n\nI would like to confirm my booking.\n\nName: ' + d.name + '\nContact: ' + d.contact +
+      '\nPackage: ' + d.package + '\nEvent: ' + d.event + '\nDate: ' + d.eventDate + '\nTime: ' + d.startTime + ' to ' + d.endTime +
+      '\nLocation: ' + d.location + '\nPax: ' + d.pax + '\nTotal: ' + d.total + '\nDownpayment: ' + d.down +
+      '\n\nMy signed agreement (' + fname + ') is attached.';
+    status.textContent = why + ' The PDF was saved to your device. Attach it to the email that just opened.';
+    status.className = 'status-msg bad show';
+    location.href = 'mailto:' + (cfg.ownerEmail || '') + '?subject=' + encodeURIComponent(subject) + '&body=' + encodeURIComponent(body);
+  }
+  if(!cfg.mailUrl){ fallback('Email sending isn\u2019t set up yet.'); return; }
+  d.secret = cfg.mailSecret || '';
+  d.filename = fname;
+  d.pdfBase64 = doc.output('datauristring').split(',')[1];
+  btn.disabled = true; btn.classList.add('busy');
+  status.textContent = 'Sending your agreement\u2026'; status.className = 'status-msg show';
+  fetch(cfg.mailUrl, { method:'POST', headers:{ 'Content-Type':'text/plain;charset=utf-8' }, body: JSON.stringify(d) })
+    .then(function(r){ return r.json(); })
+    .then(function(j){
+      if(!j.ok) throw new Error(j.error || 'Send failed');
+      status.textContent = d.email ? 'Sent! A copy is on its way to ' + d.email + '.' : 'Sent! We received your signed agreement.';
+      status.className = 'status-msg ok show';
+    })
+    .catch(function(){ fallback('We couldn\u2019t send it automatically.'); })
+    .then(function(){ btn.disabled = false; btn.classList.remove('busy'); });
+}
+document.getElementById('gen-pdf').addEventListener('click', function(){ buildAgreement('download'); });
+document.getElementById('send-mail').addEventListener('click', function(){ buildAgreement('email'); });
 
 /* ===================================================================
-   GP Studio PH — app shell: portfolio, interactions, PWA
+   GP Studio PH — app shell: landing effects, albums, admin, PWA
    =================================================================== */
 (function(){
   var $=function(s,r){return (r||document).querySelector(s)}, $$=function(s,r){return Array.prototype.slice.call((r||document).querySelectorAll(s))};
-  var reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
+  var reduce=matchMedia('(prefers-reduced-motion: reduce)').matches, fine=matchMedia('(pointer: fine)').matches;
   function tap(){ if(navigator.vibrate) navigator.vibrate(8); }
-  var tt; function toast(msg){ var t=$('#toast'); t.textContent=msg; t.classList.add('show'); clearTimeout(tt); tt=setTimeout(function(){t.classList.remove('show')},3200); }
+  var tt; function toast(m){ var t=$('#toast'); t.textContent=m; t.classList.add('show'); clearTimeout(tt); tt=setTimeout(function(){t.classList.remove('show')},3200); }
+  function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]}); }
+  function pad(n){ return (n<9?'0':'')+(n+1); }
+  function fmt(d){ try{ return new Date(d+'T00:00').toLocaleDateString('en-PH',{year:'numeric',month:'long',day:'numeric'}); }catch(e){ return d; } }
 
-  /* ---------- Portfolio: edit this list ----------
-     Put your photos in a /portfolio folder and set src, e.g. src:'portfolio/birthday-01.jpg'.
-     Tiles with an empty src show a placeholder frame. r = aspect ratio of the tile. */
-  var WORK=[
-    {t:'Golden hour birthday',c:'Events',r:'4/5',src:''},
-    {t:'Christening day',c:'Events',r:'1/1',src:''},
-    {t:'Pre-wedding session',c:'Weddings',r:'3/4',src:''},
-    {t:'Civil wedding',c:'Weddings',r:'4/3',src:''},
-    {t:'Debut portraits',c:'Portraits',r:'3/4',src:''},
-    {t:'Maternity glow',c:'Portraits',r:'4/5',src:''},
-    {t:'Model shoot',c:'Portraits',r:'1/1',src:''},
-    {t:'Product flat lay',c:'Products',r:'4/3',src:''},
-    {t:'Housewarming',c:'Events',r:'3/4',src:''},
-    {t:'Anniversary dinner',c:'Events',r:'4/5',src:''}
-  ];
-  var cats=['All'].concat(WORK.map(function(w){return w.c}).filter(function(c,i,a){return a.indexOf(c)===i}));
-  var cur='All', list=WORK, li=0;
-
-  /* aperture line-art used in hero + empty tiles */
-  function irisMarkup(){
-    var o='<circle cx="100" cy="100" r="96" fill="none" stroke="currentColor" stroke-width=".8"/><circle cx="100" cy="100" r="78" fill="none" stroke="currentColor" stroke-width=".4" opacity=".6"/><g>', pts=[];
-    for(var k=0;k<6;k++){
-      var a=(60*k-90)*Math.PI/180, b=(60*k-90+78)*Math.PI/180;
-      var px=100+34*Math.cos(a), py=100+34*Math.sin(a);
-      pts.push(px.toFixed(1)+','+py.toFixed(1));
-      o+='<line x1="'+px.toFixed(1)+'" y1="'+py.toFixed(1)+'" x2="'+(100+96*Math.cos(b)).toFixed(1)+'" y2="'+(100+96*Math.sin(b)).toFixed(1)+'" stroke="currentColor" stroke-width=".8"/>';
-    }
-    return o+'</g><polygon class="hole" points="'+pts.join(' ')+'" fill="none" stroke="currentColor" stroke-width=".8"/>';
+  /* ---------- API ---------- */
+  var token=localStorage.getItem('gp_admin')||'';
+  function api(path,o){
+    o=o||{}; o.headers=Object.assign({},o.headers); if(token) o.headers.Authorization='Bearer '+token;
+    return fetch('/api'+path,o).then(function(r){
+      return r.json().catch(function(){return {}}).then(function(j){
+        if(!r.ok){ var e=new Error(j.error||('Error '+r.status)); e.status=r.status; throw e; } return j;
+      });
+    });
   }
-  function fillIris(r){ $$('[data-iris]',r).forEach(function(s){ if(!s.firstChild) s.innerHTML=irisMarkup(); }); }
-  fillIris();
+  var JSONH={'Content-Type':'application/json'};
 
-  function visual(w,i){
-    if(w.src) return '<img src="'+w.src+'" alt="'+w.t+'" loading="lazy">';
-    var h=28+(i*13)%30;
-    return '<div class="ph" style="background:linear-gradient(155deg,hsl('+h+' 9% 22%),hsl('+h+' 8% 8%))"><svg viewBox="0 0 200 200" data-iris aria-hidden="true"></svg></div>';
-  }
+  /* ---------- Public portfolio: events -> albums ---------- */
+  var events=[], cur='All', photos=[], li=0, RATIOS=['4/5','1/1','3/4','4/3'];
+  function cats(){ return ['All'].concat(events.map(function(e){return e.category}).filter(function(c,i,a){return a.indexOf(c)===i})); }
+  function ph(i){ return '<div class="ph" style="background:linear-gradient(155deg,hsl('+(28+(i*13)%30)+' 9% 22%),hsl('+(28+(i*13)%30)+' 8% 8%))"><span>'+pad(i)+'</span></div>'; }
   function renderChips(){
-    $('#filters').innerHTML=cats.map(function(c){return '<button class="chip" role="tab" type="button" aria-selected="'+(c===cur)+'" data-c="'+c+'">'+c+'</button>'}).join('');
+    $('#filters').innerHTML=cats().map(function(c){return '<button class="chip" role="tab" type="button" aria-selected="'+(c===cur)+'" data-c="'+esc(c)+'">'+esc(c)+'</button>'}).join('');
   }
   function renderGallery(){
-    list=WORK.filter(function(w){return cur==='All'||w.c===cur});
     var g=$('#gallery');
-    g.innerHTML=list.map(function(w,i){
-      return '<button class="tile" type="button" data-i="'+i+'" style="aspect-ratio:'+w.r+';animation-delay:'+(reduce?0:i*55)+'ms" aria-label="View '+w.t+'">'+visual(w,i)+'<span class="cap">'+w.t+'<small>'+w.c+'</small></span></button>';
+    if(!events.length){ g.innerHTML='<p class="empty">New albums are on the way. Follow @gpstudioph in the meantime.</p>'; return; }
+    var list=events.filter(function(e){return cur==='All'||e.category===cur});
+    g.innerHTML=list.map(function(e,i){
+      return '<button class="tile" type="button" data-id="'+e.id+'" style="aspect-ratio:'+RATIOS[i%4]+';animation-delay:'+(reduce?0:i*55)+'ms" aria-label="Open '+esc(e.title)+'">'+
+        (e.cover?'<img src="'+esc(e.cover)+'" alt="" loading="lazy">':ph(i))+
+        '<span class="cap">'+esc(e.title)+'<small>'+esc(e.category)+' · '+e.count+' photo'+(e.count===1?'':'s')+'</small></span></button>';
     }).join('');
-    fillIris(g);
+  }
+  function fillReels(){
+    var src=events.filter(function(e){return e.cover}).map(function(e){return e.cover}), fr=[];
+    for(var i=0;i<8;i++){
+      var u=src.length?src[i%src.length]:'';
+      fr.push('<i class="fr" style="'+(u?'background-image:url('+esc(u)+')':'--h:'+(28+(i*13)%30))+'"><b>'+pad(i)+'</b></i>');
+    }
+    $$('.rt').forEach(function(t,k){ var h=(k?fr.slice().reverse():fr).join(''); t.innerHTML=h+h; });
+  }
+  function loadEvents(){
+    return api('/events').then(function(d){ events=d.events||[]; }).catch(function(){ events=[]; }).then(function(){
+      if(cats().indexOf(cur)<0) cur='All'; renderChips(); renderGallery(); fillReels();
+    });
   }
   $('#filters').addEventListener('click',function(e){
-    var b=e.target.closest('.chip'); if(!b) return;
-    cur=b.getAttribute('data-c'); tap(); renderChips(); renderGallery();
+    var b=e.target.closest('.chip'); if(!b) return; cur=b.getAttribute('data-c'); tap(); renderChips(); renderGallery();
   });
-  renderChips(); renderGallery();
-
-  /* ---------- Live portfolio from the upload database (falls back to the sample tiles above) ---------- */
-  var EV={birthday:'Birthday',wedding:'Wedding',christening:'Christening',anniversary:'Anniversary',debut:'Debut',maternity:'Maternity',portrait:'Portrait',product:'Product',other:'Other'};
-  fetch('/api/portfolio').then(function(r){return r.json()}).then(function(d){
-    if(!d.items||!d.items.length) return;
-    WORK=d.items.map(function(it){var n=EV[it.category]||it.category; return {t:n+' session',c:n,r:it.r||'4/5',src:it.url}});
-    cats=['All'].concat(WORK.map(function(w){return w.c}).filter(function(c,i,a){return a.indexOf(c)===i}));
-    cur='All'; renderChips(); renderGallery();
-  }).catch(function(){});
-
+  var al=$('#album');
+  $('#gallery').addEventListener('click',function(e){ var t=e.target.closest('.tile'); if(t){ tap(); openAlbum(+t.getAttribute('data-id')); } });
+  $('#album-x').onclick=function(){ al.close(); };
+  function openAlbum(id){
+    $('#album-title').textContent=''; $('#album-meta').textContent=''; $('#album-body').innerHTML='<p class="empty">Loading…</p>'; al.showModal();
+    api('/events?id='+id).then(function(d){
+      var e=d.event; photos=d.photos||[];
+      $('#album-title').textContent=e.title; $('#album-meta').textContent=e.category+(e.event_date?' · '+fmt(e.event_date):'');
+      $('#album-body').innerHTML=photos.length?'<div class="masonry">'+photos.map(function(p,i){
+        return '<button class="tile" type="button" data-i="'+i+'" style="aspect-ratio:'+(p.w&&p.h?p.w+'/'+p.h:'4/5')+'" aria-label="View photo '+(i+1)+'"><img src="'+esc(p.url)+'" alt="" loading="lazy"></button>';
+      }).join('')+'</div>':'<p class="empty">No photos in this album yet.</p>';
+    }).catch(function(){ $('#album-body').innerHTML='<p class="empty">Couldn’t load this album. Check your connection.</p>'; });
+  }
   /* lightbox */
   var lb=$('#lb'), fig=$('#lb-fig');
   function show(i){
-    li=(i+list.length)%list.length; var w=list[li];
-    fig.innerHTML=visual(w,li)+'<figcaption>'+w.t+'<small>'+w.c+' · '+(li+1)+' of '+list.length+'</small></figcaption>';
-    fillIris(fig);
+    li=(i+photos.length)%photos.length; var p=photos[li];
+    fig.innerHTML='<img src="'+esc(p.url)+'" alt=""><figcaption>'+(li+1)+' of '+photos.length+'</figcaption>';
   }
-  $('#gallery').addEventListener('click',function(e){
-    var t=e.target.closest('.tile'); if(!t) return;
-    show(+t.getAttribute('data-i')); lb.showModal(); tap();
-  });
+  $('#album-body').addEventListener('click',function(e){ var t=e.target.closest('.tile'); if(t){ show(+t.getAttribute('data-i')); lb.showModal(); tap(); } });
   $('#lb-x').onclick=function(){lb.close()};
-  $('#lb-prev').onclick=function(){show(li-1)};
-  $('#lb-next').onclick=function(){show(li+1)};
+  $('#lb-prev').onclick=function(){show(li-1)}; $('#lb-next').onclick=function(){show(li+1)};
   lb.addEventListener('click',function(e){ if(e.target===lb) lb.close(); });
   lb.addEventListener('keydown',function(e){ if(e.key==='ArrowLeft') show(li-1); if(e.key==='ArrowRight') show(li+1); });
   var sx=null;
   lb.addEventListener('pointerdown',function(e){sx=e.clientX});
   lb.addEventListener('pointerup',function(e){ if(sx===null) return; var d=e.clientX-sx; sx=null; if(Math.abs(d)>60) show(li+(d<0?1:-1)); });
 
-  /* ---------- Hero aperture: reacts to scroll and pointer ---------- */
-  var iris=$('#hero-iris'), px=0;
-  function irisUpdate(){
-    var y=Math.min(scrollY,900);
-    iris.style.setProperty('--rot',(y*.06+px*14).toFixed(1));
-    iris.style.setProperty('--open',(1+y/1400).toFixed(2));
-  }
-  if(!reduce){
-    addEventListener('scroll',irisUpdate,{passive:true});
-    addEventListener('pointermove',function(e){ if(e.pointerType==='mouse'){ px=e.clientX/innerWidth-.5; irisUpdate(); } },{passive:true});
-    irisUpdate();
-  }
+  /* ---------- Landing: focus-pull headline, viewfinder, golden-hour glow ---------- */
+  var hero=$('#home'), h1=$('.hero h1'), fs=$('#focus'), fl=$('#flash');
+  h1.innerHTML=h1.textContent.trim().split(/\s+/).map(function(w,i){return '<span class="w" style="--i:'+i+'">'+w+'</span>'}).join(' ');
+  function pos(e){ var r=hero.getBoundingClientRect(); return {x:e.clientX-r.left,y:e.clientY-r.top,w:r.width,h:r.height}; }
+  hero.addEventListener('pointermove',function(e){
+    var p=pos(e); hero.style.setProperty('--px',(p.x/p.w-.5).toFixed(3)); hero.style.setProperty('--py',(p.y/p.h-.5).toFixed(3));
+    if(e.pointerType==='mouse'){ fs.style.transform='translate('+p.x+'px,'+p.y+'px)'; hero.classList.add('aim'); }
+  },{passive:true});
+  hero.addEventListener('pointerleave',function(){ hero.classList.remove('aim'); });
+  var at;
+  hero.addEventListener('pointerdown',function(e){
+    if(e.target.closest('a,button')) return;
+    var p=pos(e); fs.style.transform='translate('+p.x+'px,'+p.y+'px)'; hero.classList.add('aim');
+    fs.classList.remove('lock'); fl.classList.remove('go'); void fs.offsetWidth; fs.classList.add('lock'); fl.classList.add('go'); tap();
+    clearTimeout(at); at=setTimeout(function(){ if(!fine) hero.classList.remove('aim'); },1100);
+  });
   addEventListener('scroll',function(){ $('.top').classList.toggle('stuck',scrollY>12); },{passive:true});
 
-  /* ---------- Scroll spy: dock + services sub-nav ---------- */
-  function spy(ids,sel,attr,cls){
-    var io=new IntersectionObserver(function(es){
-      es.forEach(function(en){
-        if(!en.isIntersecting) return;
-        $$(sel).forEach(function(a){ a.classList.toggle(cls, a.getAttribute(attr)===en.target.id || a.getAttribute(attr)==='#'+en.target.id); });
-      });
-    },{rootMargin:'-45% 0px -50% 0px'});
+  /* ---------- Scroll reveal ---------- */
+  if('IntersectionObserver' in window&&!reduce){
+    var rio=new IntersectionObserver(function(es){ es.forEach(function(en){ if(en.isIntersecting){ en.target.classList.add('in'); rio.unobserve(en.target); } }); },{threshold:.06,rootMargin:'0px 0px -6% 0px'});
+    $$('.sec .wrap>h2,.sec .wrap>.sub,.block>h3,.block>p,.pkg-card,.avail-card,.pay-card,.summary,.field,.terms').forEach(function(el,i){
+      el.classList.add('rv'); el.style.setProperty('--d',(el.matches('.pkg-card,.avail-card,.pay-card')?(i%2)*110:0)+'ms'); rio.observe(el);
+    });
+  }
+
+  /* ---------- Scroll spy ---------- */
+  function spy(ids,sel,attr){
+    var io=new IntersectionObserver(function(es){ es.forEach(function(en){ if(!en.isIntersecting) return;
+      $$(sel).forEach(function(a){ var v=a.getAttribute(attr); a.classList.toggle('on',v===en.target.id||v==='#'+en.target.id); }); }); },{rootMargin:'-45% 0px -50% 0px'});
     ids.forEach(function(id){ var el=document.getElementById(id); if(el) io.observe(el); });
   }
-  spy(['home','portfolio','services'],'#dock a[data-s]','data-s','on');
-  spy(['rates','availability','book','pay','sign'],'#subnav a','href','on');
+  spy(['home','portfolio','services'],'#dock a[data-s]','data-s');
+  spy(['rates','availability','book','pay','sign'],'#subnav a','href');
 
-  /* ---------- Packages: pick a card, jump to the form ---------- */
+  /* ---------- Packages, steppers, price flash ---------- */
   function syncPkg(){ $$('.pkg-card').forEach(function(c){ c.classList.toggle('on',c.getAttribute('data-pick')===selectedPkg); }); }
-  $$('.pkg-card').forEach(function(c){
-    c.addEventListener('click',function(e){
-      if(!e.target.closest('button')) return;
-      var p=c.getAttribute('data-pick'); $('.pkg-opt[data-pkg="'+p+'"]').click(); tap();
-      toast('Package '+p+' selected');
-      setTimeout(function(){ document.getElementById('book').scrollIntoView({behavior:reduce?'auto':'smooth'}); },350);
-    });
-  });
+  $$('.pkg-card').forEach(function(c){ c.addEventListener('click',function(e){
+    if(!e.target.closest('button')) return;
+    var p=c.getAttribute('data-pick'); $('.pkg-opt[data-pkg="'+p+'"]').click(); tap(); toast('Package '+p+' selected');
+    setTimeout(function(){ document.getElementById('book').scrollIntoView({behavior:reduce?'auto':'smooth'}); },350);
+  }); });
   $$('.pkg-opt').forEach(function(o){ o.addEventListener('click',function(){ syncPkg(); tap(); }); });
+  $$('.stepper button').forEach(function(b){ b.addEventListener('click',function(){
+    var inp=document.getElementById(b.getAttribute('data-for')), min=parseInt(inp.min||'0',10);
+    inp.value=Math.max(min,(parseInt(inp.value,10)||0)+parseInt(b.getAttribute('data-step'),10));
+    inp.dispatchEvent(new Event('input',{bubbles:true})); tap();
+  }); });
+  ['s-total','s-down','s-balance'].forEach(function(id){ var el=document.getElementById(id);
+    new MutationObserver(function(){ el.classList.remove('bump'); void el.offsetWidth; el.classList.add('bump'); }).observe(el,{childList:true,characterData:true,subtree:true}); });
+  $$('#gen-pdf,#send-mail').forEach(function(btn){ btn.addEventListener('click',function(){ setTimeout(function(){ var b=$('.field.invalid'); if(b) b.scrollIntoView({block:'center',behavior:reduce?'auto':'smooth'}); },60); }); });
 
-  /* ---------- Steppers + price flash ---------- */
-  $$('.stepper button').forEach(function(b){
-    b.addEventListener('click',function(){
-      var inp=document.getElementById(b.getAttribute('data-for')), min=parseInt(inp.min||'0',10);
-      var v=(parseInt(inp.value,10)||(min===1?0:0))+parseInt(b.getAttribute('data-step'),10);
-      inp.value=Math.max(min,v); inp.dispatchEvent(new Event('input',{bubbles:true})); tap();
+  /* ---------- Admin: events + photo uploads ---------- */
+  var ad=$('#admin'), ab=$('#admin-body'), acur=null;
+  function openAdmin(){ ad.showModal(); token?adList():adLogin(); }
+  $('#open-admin').addEventListener('click',function(e){ e.preventDefault(); openAdmin(); });
+  $('#admin-x').onclick=function(){ ad.close(); };
+  ad.addEventListener('close',function(){ if(location.hash==='#admin') history.replaceState(null,'',location.pathname+location.search); });
+  if(location.hash==='#admin') openAdmin();
+  function adLogin(msg){
+    $('#admin-title').textContent='Admin';
+    ab.innerHTML='<form id="lg" class="adm-form"><div class="field"><label for="pw">Password</label><input type="password" id="pw" autocomplete="current-password" required></div>'+(msg?'<div class="err" style="display:block;margin:-8px 0 14px">'+esc(msg)+'</div>':'')+'<button class="btn btn-gold btn-full">Sign in</button></form>';
+    $('#lg').onsubmit=function(e){ e.preventDefault();
+      api('/login',{method:'POST',headers:JSONH,body:JSON.stringify({password:$('#pw').value})}).then(function(d){ token=d.token; localStorage.setItem('gp_admin',token); adList(); }).catch(function(er){ adLogin(er.message); }); };
+    setTimeout(function(){ var p=$('#pw'); if(p) p.focus(); },60);
+  }
+  function adOut(){ token=''; localStorage.removeItem('gp_admin'); adLogin(); }
+  function adFail(e){ if(e.status===401){ adOut(); toast('Session expired. Sign in again.'); } else toast(e.message); }
+  function fields(e){
+    return '<div class="grid-3"><div class="field"><label>Title</label><input id="f-t" type="text" value="'+esc(e.title)+'" required></div><div class="field"><label>Category</label><input id="f-c" type="text" list="cats" value="'+esc(e.category)+'" required></div><div class="field"><label>Date (optional)</label><input id="f-d" type="date" value="'+esc(e.event_date||'')+'"></div></div>';
+  }
+  function adList(){
+    $('#admin-title').textContent='Events';
+    api('/events?all=1').then(function(d){
+      var ev=d.events||[], cs=['Events','Weddings','Portraits','Products'].concat(ev.map(function(e){return e.category})).filter(function(c,i,a){return a.indexOf(c)===i});
+      ab.innerHTML='<form id="ne" class="adm-form"><h4>New event</h4>'+fields({title:'',category:''})+'<datalist id="cats">'+cs.map(function(c){return '<option value="'+esc(c)+'">'}).join('')+'</datalist><button class="btn btn-gold">Create event</button></form>'+
+        (ev.length?ev.map(function(e){return '<button class="adm-row" type="button" data-id="'+e.id+'"><b>'+esc(e.title)+'</b><small>'+esc(e.category)+' · '+e.count+' photo'+(e.count===1?'':'s')+'</small><span>›</span></button>'}).join(''):'<p class="empty">No events yet. Create your first one above.</p>')+
+        '<p style="margin-top:18px"><button class="btn btn-line btn-sm" id="out" type="button">Sign out</button></p>';
+      $('#ne').onsubmit=function(e){ e.preventDefault();
+        api('/events',{method:'POST',headers:JSONH,body:JSON.stringify({title:$('#f-t').value,category:$('#f-c').value,event_date:$('#f-d').value||null})})
+          .then(function(d){ loadEvents(); adDetail(d.event.id); }).catch(adFail); };
+      $('#out').onclick=adOut;
+    }).catch(adFail);
+  }
+  ab.addEventListener('click',function(e){ var r=e.target.closest('.adm-row'); if(r) adDetail(+r.getAttribute('data-id')); });
+  function adDetail(id){
+    api('/events?id='+id).then(function(d){
+      var e=d.event, ps=d.photos||[]; acur=e; $('#admin-title').textContent=e.title;
+      ab.innerHTML='<p><button class="btn btn-line btn-sm" id="bk" type="button">‹ All events</button></p>'+
+        '<form id="ed" class="adm-form">'+fields(e)+'<datalist id="cats"><option value="Events"><option value="Weddings"><option value="Portraits"><option value="Products"></datalist><div class="adm-act"><button class="btn btn-line btn-sm">Save details</button><button type="button" class="btn btn-sm btn-bad" id="de">Delete event</button></div></form>'+
+        '<label class="drop" id="drop"><input type="file" id="fi" accept="image/*" multiple hidden><b>Add photos</b><small>Tap to choose, or drop images here. They’re resized automatically.</small><span id="prog"></span></label>'+
+        '<div class="adm-grid" id="ag">'+ps.map(function(p){ var on=e.cover_photo_id===p.id;
+          return '<figure class="ap"><img src="'+esc(p.url)+'" alt="" loading="lazy"><figcaption><button type="button" data-cover="'+p.id+'" class="'+(on?'on':'')+'">'+(on?'Cover':'Set cover')+'</button><button type="button" data-del="'+p.id+'" aria-label="Delete photo">×</button></figcaption></figure>'; }).join('')+'</div>';
+      $('#bk').onclick=adList;
+      $('#ed').onsubmit=function(ev){ ev.preventDefault();
+        api('/events?id='+id,{method:'PATCH',headers:JSONH,body:JSON.stringify({title:$('#f-t').value,category:$('#f-c').value,event_date:$('#f-d').value||null})}).then(function(){ toast('Saved'); loadEvents(); adDetail(id); }).catch(adFail); };
+      $('#de').onclick=function(){ if(confirm('Delete “'+e.title+'” and all its photos? This can’t be undone.')) api('/events?id='+id,{method:'DELETE'}).then(function(){ toast('Event deleted'); loadEvents(); adList(); }).catch(adFail); };
+      $('#fi').onchange=function(){ upload(this.files); };
+      var dr=$('#drop');
+      ['dragenter','dragover'].forEach(function(n){ dr.addEventListener(n,function(ev){ ev.preventDefault(); dr.classList.add('over'); }); });
+      ['dragleave','drop'].forEach(function(n){ dr.addEventListener(n,function(ev){ ev.preventDefault(); dr.classList.remove('over'); }); });
+      dr.addEventListener('drop',function(ev){ upload(ev.dataTransfer.files); });
+      $('#ag').onclick=function(ev){
+        var c=ev.target.closest('[data-cover]'), x=ev.target.closest('[data-del]');
+        if(c) api('/events?id='+id,{method:'PATCH',headers:JSONH,body:JSON.stringify({cover_photo_id:+c.getAttribute('data-cover')})}).then(function(){ loadEvents(); adDetail(id); }).catch(adFail);
+        if(x&&confirm('Delete this photo?')) api('/photos?id='+x.getAttribute('data-del'),{method:'DELETE'}).then(function(){ loadEvents(); adDetail(id); }).catch(adFail);
+      };
+    }).catch(adFail);
+  }
+  function compress(file){
+    return new Promise(function(res,rej){
+      function draw(src){
+        var w=src.width, h=src.height, s=Math.min(1,1800/Math.max(w,h)), c=document.createElement('canvas');
+        c.width=Math.round(w*s); c.height=Math.round(h*s); c.getContext('2d').drawImage(src,0,0,c.width,c.height);
+        c.toBlob(function(b){ b?res({blob:b,w:c.width,h:c.height}):rej(new Error('Could not process image')); },'image/jpeg',.82);
+      }
+      function fallback(){ var im=new Image(); im.onload=function(){ draw(im); }; im.onerror=function(){ rej(new Error('Unsupported image')); }; im.src=URL.createObjectURL(file); }
+      if(window.createImageBitmap) createImageBitmap(file,{imageOrientation:'from-image'}).then(draw,fallback); else fallback();
     });
-  });
-  ['s-total','s-down','s-balance'].forEach(function(id){
-    var el=document.getElementById(id);
-    new MutationObserver(function(){ el.classList.remove('bump'); void el.offsetWidth; el.classList.add('bump'); }).observe(el,{childList:true,characterData:true,subtree:true});
-  });
-  /* on a failed submit, bring the first problem into view */
-  $('#gen-pdf').addEventListener('click',function(){
-    setTimeout(function(){ var bad=$('.field.invalid'); if(bad) bad.scrollIntoView({block:'center',behavior:reduce?'auto':'smooth'}); },60);
-  });
+  }
+  async function upload(files){
+    files=[].slice.call(files).filter(function(f){return /^image\//.test(f.type)});
+    if(!files.length) return toast('Choose image files'); var ok=0, pr=$('#prog');
+    for(var i=0;i<files.length;i++){
+      pr.textContent='Uploading '+(i+1)+' of '+files.length+'…';
+      try{ var c=await compress(files[i]);
+        await api('/photos?event_id='+acur.id+'&w='+c.w+'&h='+c.h,{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:c.blob}); ok++;
+      }catch(e){ if(e.status===401) return adFail(e); toast(files[i].name+': '+e.message); }
+    }
+    toast(ok+' photo'+(ok===1?'':'s')+' uploaded'); loadEvents(); adDetail(acur.id);
+  }
 
-  /* ---------- Not installable: remove any service worker/cache left by earlier versions ---------- */
-  if('serviceWorker' in navigator) navigator.serviceWorker.getRegistrations().then(function(rs){ rs.forEach(function(r){ r.unregister(); }); }).catch(function(){});
-  if(window.caches) caches.keys().then(function(ks){ ks.forEach(function(k){ caches.delete(k); }); }).catch(function(){});
+  /* ---------- PWA: install + offline ---------- */
+  var deferred=null, ib=$('#install'), standalone=matchMedia('(display-mode: standalone)').matches||navigator.standalone;
+  addEventListener('beforeinstallprompt',function(e){ e.preventDefault(); deferred=e; ib.hidden=false; });
+  addEventListener('appinstalled',function(){ ib.hidden=true; toast('GP Studio installed'); });
+  if(/iphone|ipad|ipod/i.test(navigator.userAgent)&&!standalone) ib.hidden=false;
+  ib.addEventListener('click',function(){ if(deferred){ deferred.prompt(); deferred.userChoice.then(function(){ deferred=null; ib.hidden=true; }); } else toast('Tap Share, then Add to Home Screen'); });
+  addEventListener('offline',function(){ toast('You’re offline. Browsing still works.'); });
+  addEventListener('online',function(){ toast('Back online'); });
+  if('serviceWorker' in navigator&&/^https?:$/.test(location.protocol)) addEventListener('load',function(){ navigator.serviceWorker.register('sw.js').catch(function(){}); });
+
+  loadEvents();
 })();
